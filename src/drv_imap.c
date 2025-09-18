@@ -132,6 +132,7 @@ union imap_store {
 		uint got_namespace:1;
 		uint has_forwarded:1;
 		uint capability_hack:1;
+		uint id_exchanged:1;
 		char delimiter[2];  // Hierarchy delimiter
 		char *ns_prefix, ns_delimiter;  // NAMESPACE info
 		string_list_t *boxes;  // _list results
@@ -279,6 +280,7 @@ enum CAPABILITY {
 #ifdef HAVE_LIBSSL
 	STARTTLS,
 #endif
+	ID,
 	UIDPLUS,
 	LITERALPLUS,
 	LITERALMINUS,
@@ -301,6 +303,7 @@ static const struct {
 #ifdef HAVE_LIBSSL
 	{ "STARTTLS", 8 },
 #endif
+	{ "ID", 2 },
 	{ "UIDPLUS", 7 },
 	{ "LITERAL+", 8 },
 	{ "LITERAL-", 8 },
@@ -1331,6 +1334,17 @@ static parse_list_cb_t fetch_rsp_cb = {
 };
 
 static void
+done_id_exchange( imap_store_t *ctx, imap_cmd_t *cmd ATTR_UNUSED, int response )
+{
+	if (response == RESP_OK) {
+		ctx->id_exchanged = 1;
+	} else {
+		warn("Warning: IMAP4 ID exchange get failed\n");
+	}
+}
+
+
+static void
 parse_capability( imap_store_t *ctx, char *cmd )
 {
 	char *arg;
@@ -1352,6 +1366,8 @@ parse_capability( imap_store_t *ctx, char *cmd )
 	ctx->caps &= ~ctx->conf->server->cap_mask;
 	if (!CAP(NOLOGIN))
 		add_string_list_n( &ctx->auth_mechs, "LOGIN", 5 );
+	if (CAP(ID) && !ctx->id_exchanged)
+		imap_exec( ctx, NULL, done_id_exchange, "ID (\"name\" \"%s\" \"version\" \"%s\")", PACKAGE, VERSION );
 }
 
 static int
@@ -1798,6 +1814,11 @@ imap_socket_read( void *aux )
 				error( "Error from IMAP server: %s\n", cmd );
 			} else if (equals( arg, argl, "CAPABILITY", 10 )) {
 				parse_capability( ctx, cmd );
+			} else if (equals( arg, argl, "ID", 2 )) {
+				/* IMAP4 ID extension, RFC 2971 */
+				if (ctx->id_exchanged) {
+					warn("Warning: duplicated IMAP4 ID response\n");
+				}
 			} else if (equals( arg, argl, "LIST", 4 ) || equals( arg, argl, "LSUB", 4 )) {
 				resp = parse_list( ctx, cmd, &list_rsp_cb, "LIST" );
 				goto listret;
